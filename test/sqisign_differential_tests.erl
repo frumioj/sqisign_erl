@@ -104,7 +104,11 @@ with_oracle(Exe, Fun) ->
                      [{line, 1 bsl 20}, binary, use_stdio, exit_status,
                       %% An ASan test run preloads libasan into the VM.
                       {env, [{"LD_PRELOAD", false}]}]),
-    try Fun(Port) after catch port_close(Port) end.
+    try Fun(Port) after close_port(Port) end.
+
+%% port_close/1 raises badarg if the port has already exited.
+close_port(Port) ->
+    try port_close(Port) catch error:badarg -> ok end.
 
 call(Port, Words) ->
     Line = lists:join(" ", [case W of
@@ -176,7 +180,7 @@ collect(Port, Acc) ->
     receive
         {Port, {data, D}} -> collect(Port, [Acc, D]);
         {Port, {exit_status, St}} -> {St, iolist_to_binary(Acc)}
-    after ?BUILD_TIMEOUT -> catch port_close(Port), {timeout, iolist_to_binary(Acc)}
+    after ?BUILD_TIMEOUT -> close_port(Port), {timeout, iolist_to_binary(Acc)}
     end.
 
 %% rebar3 runs eunit from the project root; also look upward from this
