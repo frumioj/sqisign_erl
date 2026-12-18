@@ -72,7 +72,7 @@ fuzz_level(Level, Seed, Iters) ->
                          {zero_pk, Sig, zeros(PkLen)}, {ones_pk, Sig, ones(PkLen)},
                          {zero_both, zeros(SigLen), zeros(PkLen)}]],
 
-    %% 5. Random lengths: false for verify, badarg for sign's secret key.
+    %% 5. Random lengths: false for verify, badarg for importing a secret key.
     loop(Iters, fun(I) ->
         Len = rand:uniform(2 * SigLen) - 1,
         ?assertEqual({Ctx({len_sig, I, Len}), false},
@@ -80,7 +80,7 @@ fuzz_level(Level, Seed, Iters) ->
         SkBad = rand:uniform(2 * SkLen) - 1,
         case SkBad of
             SkLen -> ok;
-            _ -> ?assertError(badarg, sqisign:sign(Level, Msg, rand:bytes(SkBad)))
+            _ -> ?assertError(badarg, sqisign:import_secret_key(Level, rand:bytes(SkBad)))
         end
     end),
 

@@ -23,9 +23,12 @@ release bundles the round-3 implementation (see [CHANGELOG](CHANGELOG.md)).
 ## API
 
 - `keypair(Level) -> {ok, PublicKey, SecretKey} | {error, keygen_failed}`
-- `sign(Level, Message, SecretKey) -> {ok, Signature} | {error, sign_failed}`
+- `sign(Level, Message, SecretKey) -> {ok, Signature} | {error, sign_failed | destroyed}`
 - `verify(Level, Message, Signature, PublicKey) -> boolean()`
-- `sizes(Level)`, `levels()`, `backend()` for metadata
+- Secret keys (handles, see below): `import_secret_key/2`,
+  `export_secret_key/1`, `save_secret_key/2`, `load_secret_key/2`,
+  `public_key/1`, `secret_key_info/1`, `destroy_secret_key/1`
+- `sizes(Level)`, `levels()`, `backend()`, `info()` for metadata
 
 Behaviour:
 
@@ -34,14 +37,13 @@ Behaviour:
   block normal schedulers.
 - Signing is randomized: the same message signed twice gives two different,
   equally valid signatures.
-- Invalid arguments (unknown level, non-iodata message, wrong-size secret key)
-  raise `badarg`. `verify/4` returns `false` for a signature or public key of
+- Invalid arguments (unknown level, non-iodata message, anything but a
+  secret key handle of the given level) raise `badarg`. `verify/4` returns `false` for a signature or public key of
   the wrong size, since those usually come from untrusted input.
 - `{error, keygen_failed | sign_failed}` only happens if the library fails,
   which in practice means the OS random number generator failed.
 - Signatures are not unique; see below.
-- Secret keys are plain binaries. The VM may copy them and never wipes those
-  copies, and they can appear in crash dumps and logs.
+- Secret keys are handles to locked, wiped C memory, not binaries; see below.
 
 ### Signatures are not unique
 
@@ -56,6 +58,56 @@ not identify the signing event. Do not use signature bytes as a unique ID, a
 deduplication or replay-protection key, or a transaction hash; use the public
 key and message (or a nonce inside the message) instead.
 
+### Secret keys
+
+A secret key is an opaque handle. Its bytes stay in C memory:
+
+- in their own page, locked into RAM when the system allows it (never
+  swapped) and, on Linux, left out of core dumps;
+- wiped by `destroy_secret_key/1`, or when the last reference to the handle
+  is garbage collected;
+- never in the VM unless you call `import_secret_key/2` or
+  `export_secret_key/1`.
+
+The handle prints as a reference, so keys cannot leak through logs, crash
+dumps or stack traces. Sending it to another process copies only the
+reference, and any number of processes can sign with it at once. It is
+valid only on the node that created it.
+
+Keygen and signing run the C library on a private 1 MiB thread stack that
+is wiped afterwards, because the library leaves the decoded key and its
+intermediate values on the stack. This costs about 0.3 ms per call.
+
+Generate a key and keep it in a file (written and read in C; the file is
+created with mode `0600` and never overwritten, and symbolic links are
+refused):
+
+```erlang
+{ok, Pk, Sk} = sqisign:keypair(p664_17),
+ok = sqisign:save_secret_key(Sk, "/etc/myapp/signing.key").
+
+%% At startup:
+{ok, Sk} = sqisign:load_secret_key(p664_17, "/etc/myapp/signing.key").
+```
+
+Or use keys kept elsewhere, such as a secrets manager:
+
+```erlang
+{ok, Sk} = sqisign:import_secret_key(p664_17, BytesFromVault),
+%% ... and to store a new key:
+{ok, Bytes} = sqisign:export_secret_key(Sk).
+```
+
+The encoding is SQIsign's own (the NIST API's), the same as the KAT files.
+
+Not covered: the binaries passed to `import_secret_key/2` and returned by
+`export_secret_key/1` are ordinary binaries the VM may copy and never wipes,
+so drop them quickly; key files are not encrypted, and the OS file cache
+holds them; CPU registers and caches are not cleared. If the locked-memory
+limit (`ulimit -l`, often 64 KiB in containers) is too low, memory is used
+unlocked: `sqisign:secret_key_info/1` shows whether a key is locked, and
+`sqisign:info/0` counts failures.
+
 Full documentation is generated with `rebar3 ex_doc`.
 
 ### Elixir
@@ -67,6 +119,7 @@ module directly:
 {:ok, pk, sk} = :sqisign.keypair(:p324_3)
 {:ok, sig} = :sqisign.sign(:p324_3, "message", sk)
 true = :sqisign.verify(:p324_3, "message", sig, pk)
+{:ok, sk} = :sqisign.load_secret_key(:p324_3, "/etc/myapp/signing.key")
 ```
 
 ## Requirements
@@ -131,20 +184,16 @@ own directory, so switching is cheap.
 | `ERTS_INCLUDE_DIR` | from `erl` | directory containing `erl_nif.h` |
 | `SANITIZE` | (empty) | `address` builds with AddressSanitizer; for development only, see Tests |
 
-## Dirty scheduler stack size
+## Stack size
 
-SQIsign uses a lot of stack. The default dirty CPU scheduler stack
-(`+sssdcpu 40`, 320 KiB on 64-bit systems) is enough, with about 100 KiB to
-spare; level 5 signing is the deepest. Measured minimums:
+SQIsign uses a lot of stack. Key generation and signing need the most (up
+to about 230 KiB, level 5 signing); they run on the NIF's own 1 MiB thread
+stacks, so they are not limited by the VM's settings. Verification runs on
+the dirty CPU scheduler's stack: all levels together need about 160 KiB
+there, half the default (`+sssdcpu 40`, 320 KiB on 64-bit systems).
 
-| Build | Minimum dirty CPU stack |
-|---|---|
-| Linux, GCC 14, `arm64` | 193-224 KiB |
-| Linux, GCC 14, `ref` | 161-192 KiB |
-| macOS, Apple Clang, `arm64` | ~190 KiB peak |
-
-**Do not lower `+sssdcpu` below the default.** A stack overflow crashes the
-whole VM. AddressSanitizer builds need far more (use `+sssdcpu 1024`).
+**Do not lower `+sssdcpu` below 30 (240 KiB).** A stack overflow crashes the
+whole VM.
 
 ## Performance
 
@@ -157,8 +206,9 @@ Median of 20 calls from Erlang, Apple M4, `arm64` backend
 | `p500_27` | 15 ms | 55 ms | 4.3 ms |
 | `p664_17` | 34 ms | 103 ms | 10 ms |
 
-These match the C library's own timings; the binding adds no measurable
-overhead. Linux on the same hardware gives the same numbers. Keygen and
+These match the C library's own timings. The binding adds about 0.3 ms to
+keygen and signing for the wiped private stack (measured separately), and
+nothing measurable to verification. Linux on the same hardware gives the same numbers. Keygen and
 signing times vary by up to ~2x between calls, because both use randomized
 search loops; verification time is steady. Calls run in parallel across
 dirty CPU schedulers.
@@ -172,7 +222,8 @@ with the differential tests):
 |---|---|
 | `sqisign_tests` | sizes, levels, backend |
 | `sqisign_sign_tests` | round trips at every level, tampering, wrong sizes, iodata, cross-level, `badarg` |
-| `sqisign_kat_tests` | all 300 NIST KAT vectors verify; KAT secret keys sign verifiably; altered vectors are rejected |
+| `sqisign_key_tests` | secret key handles: reveal nothing, shared between processes, destroyed (also during signing), garbage collected, import/export; key files: mode, no overwrite, symbolic links, FIFOs, sizes, file names |
+| `sqisign_kat_tests` | all 300 NIST KAT vectors verify; imported KAT secret keys sign verifiably; altered vectors are rejected |
 | `sqisign_concurrency_tests` | many processes across levels and on one shared key; no `long_schedule` events on normal schedulers |
 | `sqisign_differential_tests` | against [sqisign-rs](https://github.com/anchorageoss/sqisign-rs), an independent pure-Rust implementation: keys and signatures interoperate both ways, and both verifiers agree on valid and mutated signatures, keys and messages |
 | `sqisign_fuzz_tests` | random and malformed signatures and keys, every byte of a valid signature and key replaced, edge encodings, random lengths; the known malleable signature bits (see below) |
@@ -213,12 +264,13 @@ agree on the malleable signature bits.
 
 ```sh
 rebar3 compile    # once without ASan, to fetch plugins
-SANITIZE=address ASAN_OPTIONS=detect_leaks=0:abort_on_error=1 ERL_FLAGS="+sssdcpu 1024" \
+SANITIZE=address ASAN_OPTIONS=detect_leaks=0:abort_on_error=1 \
   LD_PRELOAD="$(gcc -print-file-name=libasan.so)" rebar3 eunit
 ```
 
-The Makefile keeps `LD_PRELOAD` away from CMake and the compiler. The whole
-suite passes under ASan.
+The Makefile keeps `LD_PRELOAD` away from CMake and the compiler, and the
+tests keep it away from cargo. An ASan build makes the private stacks 64 MiB,
+since ASan pads every stack frame. The whole suite passes under ASan.
 
 ### CI
 

@@ -37,7 +37,11 @@ check_level(Level) ->
       end, Vectors),
     %% Sign with a sample of the KAT secret keys.
     lists:foreach(
-      fun(#{count := Count, msg := Msg, pk := Pk, sk := Sk}) ->
+      fun(#{count := Count, msg := Msg, pk := Pk, sk := SkBytes}) ->
+              {ok, Sk} = sqisign:import_secret_key(Level, SkBytes),
+              %% The handle gives back exactly the imported key and its public key.
+              ?assertEqual({ok, SkBytes}, sqisign:export_secret_key(Sk)),
+              ?assertEqual({ok, Pk}, sqisign:public_key(Sk)),
               {ok, Sig} = sqisign:sign(Level, Msg, Sk),
               ?assertEqual({Level, count, Count, true}, {Level, count, Count, sqisign:verify(Level, Msg, Sig, Pk)})
       end, lists:sublist(Vectors, ?SIGN_SAMPLE)).

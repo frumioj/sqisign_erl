@@ -51,13 +51,38 @@ public key and message (or a nonce inside the message) instead.
 
 ## Secret keys
 
-Secret keys are plain binaries. The VM may copy them (for example when they
-are sent between processes) and never wipes those copies, and they can appear
-in crash dumps and logs. Store and handle them accordingly.
+A secret key is an opaque handle (`t:secret_key/0`) to key bytes held in C
+memory, not a binary. The key bytes:
+
+- live in their own memory page, locked into RAM when the system allows it
+  (so never swapped) and, on Linux, left out of core dumps;
+- are wiped by `destroy_secret_key/1`, or when the last reference to the
+  handle is garbage collected;
+- never enter the VM unless you call `import_secret_key/2` or
+  `export_secret_key/1`. `save_secret_key/2` and `load_secret_key/2` move
+  them between memory and a file in C.
+
+The handle itself prints as a reference, so it cannot leak key bytes through
+logs, crash dumps or stack traces. Sending it to another process copies only
+the reference; the key stays where it is, and many processes can sign with
+it at once. It is valid only on the node that created it.
+
+Key generation and signing run the SQIsign library on a private thread
+stack that is wiped afterwards, because the library leaves the decoded key
+and its intermediate values on the stack.
+
+Not covered: a binary passed to `import_secret_key/2` or returned by
+`export_secret_key/1` is an ordinary binary that the VM may copy and never
+wipes; the operating system's file cache holds key files; CPU registers and
+caches are not cleared. If the system's locked-memory limit
+(`RLIMIT_MEMLOCK`, often 64 KiB in containers) is too low, memory is used
+unlocked; `secret_key_info/1` and `info/0` report this.
 """.
 
--export([levels/0, sizes/1, backend/0]).
+-export([levels/0, sizes/1, backend/0, info/0]).
 -export([keypair/1, sign/3, verify/4]).
+-export([import_secret_key/2, export_secret_key/1, public_key/1, secret_key_info/1,
+         destroy_secret_key/1, save_secret_key/2, load_secret_key/2]).
 
 -on_load(init/0).
 
@@ -71,12 +96,23 @@ in crash dumps and logs. Store and handle them accordingly.
 -type backend() :: ref | arm64 | broadwell.
 -doc "An encoded public key; see `sizes/1` for its length.".
 -type public_key() :: binary().
--doc "An encoded secret key; see `sizes/1` for its length. Contains the public key.".
--type secret_key() :: binary().
+-doc """
+A handle to a secret key held in locked, wiped C memory. See
+[Secret keys](#module-secret-keys). Its encoding (`export_secret_key/1`) is
+`sizes/1`'s `secret_key` bytes long and contains the public key.
+""".
+-opaque secret_key() :: reference().
+-doc "Information about a secret key handle; see `secret_key_info/1`.".
+-type secret_key_info() :: #{level := level(), memory_locked := boolean(), destroyed := boolean()}.
+-doc "Library-wide counters; see `info/0`.".
+-type info() :: #{live_secret_keys := non_neg_integer(),
+                  mlock_failures := non_neg_integer(),
+                  private_stack_bytes := pos_integer()}.
 -doc "An encoded detached signature; see `sizes/1` for its length.".
 -type signature() :: binary().
 
--export_type([level/0, sizes/0, backend/0, public_key/0, secret_key/0, signature/0]).
+-export_type([level/0, sizes/0, backend/0, public_key/0, secret_key/0, signature/0,
+              secret_key_info/0, info/0]).
 
 -define(NOT_LOADED, erlang:nif_error({not_loaded, ?MODULE})).
 
@@ -111,7 +147,25 @@ backend() ->
     ?NOT_LOADED.
 
 -doc """
+Library-wide counters, mainly for monitoring and tests.
+
+- `live_secret_keys`: secret key handles not yet garbage collected
+  (destroyed ones included until then).
+- `mlock_failures`: how many times memory for a key or a private stack could
+  not be locked into RAM, usually because of the locked-memory limit
+  (`ulimit -l`). It was used unlocked.
+- `private_stack_bytes`: size of the private stack that key generation and
+  signing run on.
+""".
+-spec info() -> info().
+info() ->
+    ?NOT_LOADED.
+
+-doc """
 Generate a key pair.
+
+The secret key is created in locked memory and returned as a handle; its
+bytes never enter the VM.
 
 Returns `{error, keygen_failed}` only if the operating system's random number
 generator fails. Raises `badarg` for an unknown level.
@@ -123,14 +177,20 @@ keypair(_Level) ->
 -doc """
 Sign a message, returning a detached signature.
 
-Returns `{error, sign_failed}` only if the library fails internally, which in
-practice means the operating system's random number generator failed.
+`Level` must be the secret key's level: it states the level the caller
+expects, so a key of another level is an error rather than a signature at an
+unexpected level.
 
-Raises `badarg` for an unknown level, a message that is not iodata, or a
-secret key that is not a binary of exactly the level's `secret_key` size
-(see `sizes/1`).
+Returns `{error, destroyed}` if the key was destroyed (a signature already
+in progress when the key is destroyed completes), and `{error, sign_failed}`
+only if the library fails internally, which in practice means the operating
+system's random number generator failed.
+
+Raises `badarg` for an unknown level, a message that is not iodata, a
+`SecretKey` that is not a secret key handle, or a key of another level.
 """.
--spec sign(level(), Message :: iodata(), secret_key()) -> {ok, signature()} | {error, sign_failed}.
+-spec sign(level(), Message :: iodata(), secret_key()) ->
+          {ok, signature()} | {error, sign_failed | destroyed}.
 sign(_Level, _Message, _SecretKey) ->
     ?NOT_LOADED.
 
@@ -147,6 +207,129 @@ Raises `badarg` only for an unknown level or arguments of the wrong type.
 -spec verify(level(), Message :: iodata(), Signature :: signature(), PublicKey :: public_key()) -> boolean().
 verify(_Level, _Message, _Signature, _PublicKey) ->
     ?NOT_LOADED.
+
+-doc """
+Make a secret key handle from an encoded secret key.
+
+Use this for keys stored outside this library: a secrets manager, a
+database, test vectors. The encoding is SQIsign's (the NIST API's), as
+returned by `export_secret_key/1`.
+
+`Bytes` itself is an ordinary binary that this library cannot wipe; drop
+every reference to it as soon as possible. `load_secret_key/2` avoids it for
+keys in files.
+
+Raises `badarg` for an unknown level or a binary that is not exactly the
+level's `secret_key` size (see `sizes/1`). The content is not validated: a
+corrupt key produces invalid signatures.
+""".
+-spec import_secret_key(level(), Bytes :: binary()) -> {ok, secret_key()}.
+import_secret_key(_Level, _Bytes) ->
+    ?NOT_LOADED.
+
+-doc """
+The encoded secret key, as a binary.
+
+This copies the key into the VM, where it is no longer protected: the VM may
+copy the binary and never wipes it. Use it only to store a key elsewhere,
+and prefer `save_secret_key/2` for files.
+
+Returns `{error, destroyed}` if the key was destroyed. Raises `badarg` if
+`SecretKey` is not a secret key handle.
+""".
+-spec export_secret_key(secret_key()) -> {ok, binary()} | {error, destroyed}.
+export_secret_key(_SecretKey) ->
+    ?NOT_LOADED.
+
+-doc """
+The public key of a secret key.
+
+Returns `{error, destroyed}` if the key was destroyed. Raises `badarg` if
+`SecretKey` is not a secret key handle.
+""".
+-spec public_key(secret_key()) -> {ok, public_key()} | {error, destroyed}.
+public_key(_SecretKey) ->
+    ?NOT_LOADED.
+
+-doc """
+A secret key's level, and whether its memory is locked into RAM and whether
+it has been destroyed.
+
+Raises `badarg` if `SecretKey` is not a secret key handle.
+""".
+-spec secret_key_info(secret_key()) -> secret_key_info().
+secret_key_info(_SecretKey) ->
+    ?NOT_LOADED.
+
+-doc """
+Wipe and free a secret key now.
+
+Afterwards `sign/3`, `export_secret_key/1`, `public_key/1` and
+`save_secret_key/2` return `{error, destroyed}` for this handle, in every
+process that holds it. A signature already in progress completes. Destroying
+a key twice is harmless.
+
+Without this, a key is wiped when its handle is garbage collected, which may
+be much later. Raises `badarg` if `SecretKey` is not a secret key handle.
+""".
+-spec destroy_secret_key(secret_key()) -> ok.
+destroy_secret_key(_SecretKey) ->
+    ?NOT_LOADED.
+
+-doc """
+Write a secret key to a new file.
+
+The file is created with mode `0600` (further restricted by the umask) and
+must not exist: an existing file or symbolic link at `Path` gives
+`{error, eexist}`, so nothing is overwritten or followed. The key bytes go
+from locked memory to the file without entering the VM. The file is not
+encrypted; protect it as you would any key file.
+
+Returns `{error, Reason}` with a POSIX error atom if the file cannot be
+written, and `{error, destroyed}` if the key was destroyed. Raises `badarg`
+if `SecretKey` is not a secret key handle or `Path` is not a valid file
+name.
+""".
+-spec save_secret_key(secret_key(), Path :: file:name_all()) ->
+          ok | {error, destroyed | file:posix()}.
+save_secret_key(SecretKey, Path) ->
+    save_secret_key_nif(SecretKey, path(Path)).
+
+-doc """
+Read a secret key from a file written by `save_secret_key/2` (or any file
+holding just the encoded key).
+
+The key bytes are read straight into locked memory without entering the VM.
+A symbolic link at `Path` is refused (`{error, eloop}`), as is anything but
+a regular file (`{error, not_regular_file}`) and a file of the wrong size for
+`Level` (`{error, invalid_key_size}`). The file's content is not otherwise
+validated.
+
+Returns `{error, Reason}` with a POSIX error atom if the file cannot be
+read. Raises `badarg` for an unknown level or if `Path` is not a valid file
+name.
+""".
+-spec load_secret_key(level(), Path :: file:name_all()) ->
+          {ok, secret_key()} | {error, invalid_key_size | not_regular_file | file:posix()}.
+load_secret_key(Level, Path) ->
+    load_secret_key_nif(Level, path(Path)).
+
+save_secret_key_nif(_SecretKey, _Path) ->
+    ?NOT_LOADED.
+
+load_secret_key_nif(_Level, _Path) ->
+    ?NOT_LOADED.
+
+%% A file name as the bytes the operating system expects.
+path(Path) when is_binary(Path) ->
+    Path;
+path(Path) ->
+    try unicode:characters_to_binary(filename:flatten(Path), unicode, file:native_name_encoding()) of
+        Bin when is_binary(Bin) -> Bin;
+        _ -> error(badarg)
+    catch
+        error:_ -> error(badarg)
+    end.
 
 %%--------------------------------------------------------------------
 %% NIF loading

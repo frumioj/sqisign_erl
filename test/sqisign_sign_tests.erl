@@ -17,7 +17,9 @@ per_level_test_() ->
 level_checks(Level, Pk, Sk) ->
     #{public_key := PkLen, secret_key := SkLen, signature := SigLen} = sqisign:sizes(Level),
     ?assertEqual(PkLen, byte_size(Pk)),
-    ?assertEqual(SkLen, byte_size(Sk)),
+    {ok, SkBytes} = sqisign:export_secret_key(Sk),
+    ?assertEqual(SkLen, byte_size(SkBytes)),
+    ?assertEqual({ok, Pk}, sqisign:public_key(Sk)),
 
     Msg = <<"hello, post-quantum world">>,
     {ok, Sig} = sqisign:sign(Level, Msg, Sk),
@@ -45,10 +47,13 @@ level_checks(Level, Pk, Sk) ->
     ?assertNot(sqisign:verify(Level, Msg, Sig, binary:part(Pk, 0, PkLen - 1))),
     ?assertNot(sqisign:verify(Level, Msg, Sig, <<>>)),
 
-    %% Wrong-size secret key: badarg.
-    ?assertError(badarg, sqisign:sign(Level, Msg, binary:part(Sk, 0, SkLen - 1))),
-    ?assertError(badarg, sqisign:sign(Level, Msg, <<Sk/binary, 0>>)),
-    ?assertError(badarg, sqisign:sign(Level, Msg, <<>>)).
+    %% A secret key is a handle: its bytes, or any binary, are badarg.
+    ?assertError(badarg, sqisign:sign(Level, Msg, SkBytes)),
+    ?assertError(badarg, sqisign:sign(Level, Msg, <<>>)),
+    %% Importing a wrong-size secret key: badarg.
+    ?assertError(badarg, sqisign:import_secret_key(Level, binary:part(SkBytes, 0, SkLen - 1))),
+    ?assertError(badarg, sqisign:import_secret_key(Level, <<SkBytes/binary, 0>>)),
+    ?assertError(badarg, sqisign:import_secret_key(Level, <<>>)).
 
 messages_test_() ->
     {timeout, ?TIMEOUT, fun() ->
@@ -87,7 +92,9 @@ badarg_test_() ->
      ?_assertError(badarg, sqisign:sign(nope, <<"m">>, Sk)),
      ?_assertError(badarg, sqisign:sign(p324_3, not_iodata, Sk)),
      ?_assertError(badarg, sqisign:sign(p324_3, [<<"m">>, 256], Sk)),
-     ?_assertError(badarg, sqisign:sign(p324_3, <<"m">>, binary_to_list(Sk))),
+     ?_assertError(badarg, sqisign:sign(p324_3, <<"m">>, make_ref())),
+     %% A key of another level, even if the caller asks for that level.
+     ?_assertError(badarg, sqisign:sign(p500_27, <<"m">>, Sk)),
      ?_assertError(badarg, sqisign:verify(nope, <<"m">>, Sig, Pk)),
      ?_assertError(badarg, sqisign:verify(p324_3, not_iodata, Sig, Pk)),
      ?_assertError(badarg, sqisign:verify(p324_3, <<"m">>, binary_to_list(Sig), Pk)),

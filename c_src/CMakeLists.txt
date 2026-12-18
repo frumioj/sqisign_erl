@@ -48,7 +48,7 @@ add_subdirectory("${SQISIGN_SOURCE_DIR}" sqisign EXCLUDE_FROM_ALL)
 # requirements: each level's library carries a different SQISIGN_VARIANT
 # definition, and linking all three would put conflicting copies on the
 # compile line. The module target below only links objects and libraries.
-add_library(sqisign_nif_main OBJECT sqisign_nif.c)
+add_library(sqisign_nif_main OBJECT sqisign_nif.c secure.c)
 target_include_directories(sqisign_nif_main PRIVATE "${ERTS_INCLUDE_DIR}")
 target_compile_definitions(sqisign_nif_main PRIVATE SQISIGN_NIF_BACKEND="${SQISIGN_BUILD_TYPE}")
 set_target_properties(sqisign_nif_main PROPERTIES C_STANDARD 11 C_VISIBILITY_PRESET hidden)
@@ -101,6 +101,11 @@ endforeach()
 # The per-level prng.c objects call SHAKE in sqisign_common_sys. Linking it
 # last-listed here keeps it after everything that needs it.
 target_link_libraries(sqisign_nif PRIVATE sqisign_common_sys)
+
+# keypair and sign run on threads with private stacks (secure.c).
+set(THREADS_PREFER_PTHREAD_FLAG ON)
+find_package(Threads REQUIRED)
+target_link_libraries(sqisign_nif PRIVATE Threads::Threads)
 
 set_target_properties(sqisign_nif PROPERTIES
   PREFIX ""

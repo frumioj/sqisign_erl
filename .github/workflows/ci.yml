@@ -72,12 +72,11 @@ jobs:
       - name: Run the tests with an ASan NIF and ASan preloaded into the VM
         # SANITIZE reaches the compile hook, so rebar3 eunit builds the ASan
         # NIF (the Makefile keeps LD_PRELOAD away from CMake and the compiler).
-        # ASan's padded stack frames overflow the default 320 KiB dirty
-        # scheduler stack in p664_17 signing, so give those threads 8 MiB.
+        # Keygen and signing run on the NIF's private stacks, which an ASan
+        # build makes 64 MiB, so the dirty scheduler stack needs no change.
         env:
           SANITIZE: address
           ASAN_OPTIONS: detect_leaks=0:abort_on_error=1
-          ERL_FLAGS: +sssdcpu 1024
           # The differential tests are covered by the other jobs.
           SQISIGN_DIFFERENTIAL: skip
         run: |

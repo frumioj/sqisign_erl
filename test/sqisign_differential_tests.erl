@@ -46,17 +46,22 @@ level(O, Level, Seed, Iters) ->
     #{public_key := PkLen, signature := SigLen} = sqisign:sizes(Level),
 
     %% 1. Interoperability, both directions.
-    {RPk, RSk} = rs_keypair(O, Level),
+    %% Secret keys cross between the implementations as bytes: a Rust key
+    %% is imported into a C handle, a C key exported for Rust.
+    {RPk, RSkBytes} = rs_keypair(O, Level),
+    {ok, RSk} = sqisign:import_secret_key(Level, RSkBytes),
     {ok, CPk, CSk} = sqisign:keypair(Level),
-    ?assertEqual({ok, RPk}, rs_public_key(O, Level, RSk)),
-    ?assertEqual({ok, CPk}, rs_public_key(O, Level, CSk)),
+    {ok, CSkBytes} = sqisign:export_secret_key(CSk),
+    ?assertEqual({ok, RPk}, rs_public_key(O, Level, RSkBytes)),
+    ?assertEqual({ok, RPk}, sqisign:public_key(RSk)),
+    ?assertEqual({ok, CPk}, rs_public_key(O, Level, CSkBytes)),
     Msgs = [<<>>, <<"differential">>, rand:bytes(1 + rand:uniform(4096))],
     Sigs = lists:append(
         [begin
              {ok, CSigC} = sqisign:sign(Level, M, CSk),       % C key, C signer
              {ok, CSigR} = sqisign:sign(Level, M, RSk),       % Rust key, C signer
-             {ok, RSigR} = rs_sign(O, Level, RSk, M),         % Rust key, Rust signer
-             {ok, RSigC} = rs_sign(O, Level, CSk, M),         % C key, Rust signer
+             {ok, RSigR} = rs_sign(O, Level, RSkBytes, M),         % Rust key, Rust signer
+             {ok, RSigC} = rs_sign(O, Level, CSkBytes, M),         % C key, Rust signer
              Cases = [{c_key_c_sig, CPk, CSigC}, {rs_key_c_sig, RPk, CSigR},
                       {rs_key_rs_sig, RPk, RSigR}, {c_key_rs_sig, CPk, RSigC}],
              [begin
