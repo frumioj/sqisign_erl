@@ -1,0 +1,6 @@
+_build/
+c_src/_build/
+priv/*.so
+erl_crash.dump
+*.beam
+rebar3.crashdump

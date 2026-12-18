@@ -1,0 +1,10 @@
+{application, sqisign, [
+    {description, "Erlang NIF binding for the SQIsign post-quantum signature scheme"},
+    {vsn, "0.1.0"},
+    {registered, []},
+    {applications, [kernel, stdlib]},
+    {env, []},
+    {modules, []},
+    {licenses, ["Apache-2.0"]},
+    {links, []}
+]}.

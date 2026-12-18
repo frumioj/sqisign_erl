@@ -1,0 +1,3 @@
+[submodule "vendor/the-sqisign"]
+	path = vendor/the-sqisign
+	url = git@github.com:frumioj/the-sqisign.git
