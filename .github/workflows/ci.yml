@@ -22,7 +22,7 @@ jobs:
       # Fail, rather than skip, if the Rust differential oracle can't be built.
       SQISIGN_DIFFERENTIAL: require
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           submodules: true
       - uses: erlef/setup-beam@v1
@@ -47,7 +47,7 @@ jobs:
     env:
       SQISIGN_DIFFERENTIAL: require
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           submodules: true
       - run: brew install erlang rebar3 cmake
@@ -60,7 +60,7 @@ jobs:
     name: AddressSanitizer (Linux x86-64, ref)
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           submodules: true
       - uses: erlef/setup-beam@v1
@@ -90,7 +90,7 @@ jobs:
     name: Hex package builds and compiles
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           submodules: true
       - uses: erlef/setup-beam@v1
