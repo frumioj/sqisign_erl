@@ -110,6 +110,46 @@ unlocked: `sqisign:secret_key_info/1` shows whether a key is locked, and
 
 Full documentation is generated with `rebar3 ex_doc`.
 
+### Example
+
+A complete program, as an escript. Save it as `example.escript` in any
+directory, build the library once, and point `ERL_LIBS` at the build:
+
+```sh
+(cd /path/to/sqisign_erl && rebar3 compile)
+ERL_LIBS=/path/to/sqisign_erl/_build/default/lib escript example.escript
+```
+
+```erlang
+#!/usr/bin/env escript
+main(_) ->
+    Level = p324_3,
+
+    %% Generate a key pair. Pk is a binary; Sk is an opaque handle.
+    {ok, Pk, Sk} = sqisign:keypair(Level),
+
+    %% Sign and verify a message.
+    Msg = <<"hello, post-quantum world">>,
+    {ok, Sig} = sqisign:sign(Level, Msg, Sk),
+    true  = sqisign:verify(Level, Msg, Sig, Pk),
+    false = sqisign:verify(Level, <<"tampered">>, Sig, Pk),
+    io:format("signature: ~b bytes, verified~n", [byte_size(Sig)]),
+
+    %% Store the key (mode 0600, never overwrites) and load it back.
+    Path = "/tmp/example_" ++ os:getpid() ++ ".key",
+    ok = sqisign:save_secret_key(Sk, Path),
+    {ok, Sk2} = sqisign:load_secret_key(Level, Path),
+    {ok, Sig2} = sqisign:sign(Level, Msg, Sk2),
+    true = sqisign:verify(Level, Msg, Sig2, Pk),
+    ok = file:delete(Path),
+
+    %% Wipe the keys now rather than waiting for garbage collection.
+    ok = sqisign:destroy_secret_key(Sk),
+    ok = sqisign:destroy_secret_key(Sk2),
+    {error, destroyed} = sqisign:sign(Level, Msg, Sk),
+    io:format("ok~n").
+```
+
 ### Elixir
 
 The package works from Elixir as an ordinary dependency; call the Erlang
