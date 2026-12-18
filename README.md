@@ -315,7 +315,7 @@ since ASan pads every stack frame. The whole suite passes under ASan.
 ### CI
 
 `.github/workflows/ci.yml` runs the suite, differential tests included, on
-Linux x86-64 (OTP 27 and 28, `ref` and `broadwell`), Linux arm64 and macOS
+Linux x86-64 (OTP 27, 28 and 29, `ref` and `broadwell`), Linux arm64 and macOS
 arm64. It also runs the suite under ASan (without the differential tests),
 and builds the Hex package and compiles it from a clean directory.
 

@@ -12,11 +12,14 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { runner: ubuntu-24.04, arch: x86-64, otp: "27", backend: ref }
-          - { runner: ubuntu-24.04, arch: x86-64, otp: "28", backend: ref }
+          - { runner: ubuntu-24.04, arch: x86-64, otp: "27", rebar3: "3.24", backend: ref }
+          - { runner: ubuntu-24.04, arch: x86-64, otp: "28", rebar3: "3.24", backend: ref }
+          # The newest OTP, as Homebrew (the macOS job) installs it: catches
+          # new deprecations, which the test build treats as errors.
+          - { runner: ubuntu-24.04, arch: x86-64, otp: "29", rebar3: "3.27", backend: ref }
           # broadwell needs BMI2 and ADX; GitHub's x86-64 runners have them.
-          - { runner: ubuntu-24.04, arch: x86-64, otp: "28", backend: broadwell }
-          - { runner: ubuntu-24.04-arm, arch: arm64, otp: "28", backend: arm64 }
+          - { runner: ubuntu-24.04, arch: x86-64, otp: "28", rebar3: "3.24", backend: broadwell }
+          - { runner: ubuntu-24.04-arm, arch: arm64, otp: "28", rebar3: "3.24", backend: arm64 }
     env:
       SQISIGN_BACKEND: ${{ matrix.backend }}
       # Fail, rather than skip, if the Rust differential oracle can't be built.
@@ -28,7 +31,7 @@ jobs:
       - uses: erlef/setup-beam@v1
         with:
           otp-version: ${{ matrix.otp }}
-          rebar3-version: "3.24"
+          rebar3-version: ${{ matrix.rebar3 }}
       - uses: dtolnay/rust-toolchain@stable
       - run: cmake --version
       - name: Check the backend's CPU requirements
