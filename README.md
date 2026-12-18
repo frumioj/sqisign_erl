@@ -4,9 +4,9 @@ Erlang binding for [SQIsign](https://sqisign.org), a post-quantum signature
 scheme with very small keys and signatures. It is a NIF over the SQIsign C
 library, which is vendored as a git submodule in `vendor/the-sqisign`.
 
-**Status: phase 2 of 4.** Key generation, signing and verification work for
-all three parameter sets. A fuller test suite (KAT vectors, concurrency,
-fuzzing) comes in phase 3.
+**Status: phase 3 of 4.** Key generation, signing and verification work for
+all three parameter sets, with a full test suite. Packaging and docs come in
+phase 4.
 
 ```erlang
 {ok, Pk, Sk} = sqisign:keypair(p324_3),
@@ -30,16 +30,41 @@ true = sqisign:verify(p324_3, <<"message">>, Sig, Pk).
 
 ### Performance
 
-Median of 20 calls from Erlang, Apple M4, `arm64` backend:
+Median of 20 calls from Erlang, Apple M4, `arm64` backend (`scripts/bench.escript`):
 
 | Level | keypair | sign | verify |
 |---|---|---|---|
-| `p324_3` | 5 ms | 15 ms | 1.7 ms |
-| `p500_27` | 16 ms | 55 ms | 4.5 ms |
-| `p664_17` | 30 ms | 100 ms | 10 ms |
+| `p324_3` | 5 ms | 15 ms | 1.8 ms |
+| `p500_27` | 15 ms | 55 ms | 4.3 ms |
+| `p664_17` | 34 ms | 103 ms | 10 ms |
+
+These match the C library's own timings; the binding adds no measurable
+overhead. Keygen and signing times vary by up to ~2x between calls, because
+both use randomized search loops; verification time is steady.
 
 Peak C stack use is about 190 KiB (p664_17 signing), within the default
 dirty CPU scheduler stack of 320 KiB. Don't lower `+sssdcpu` below that.
+
+## Tests
+
+`rebar3 eunit` runs the whole suite (about 20 seconds):
+
+| Module | Covers |
+|---|---|
+| `sqisign_tests` | sizes, levels, backend |
+| `sqisign_sign_tests` | round trips at every level, tampering, wrong sizes, iodata, cross-level, `badarg` |
+| `sqisign_kat_tests` | all 300 NIST KAT vectors verify; KAT secret keys sign verifiably; altered vectors are rejected |
+| `sqisign_concurrency_tests` | many processes across levels and on one shared key; no `long_schedule` events on normal schedulers |
+| `sqisign_fuzz_tests` | random and malformed signatures and keys, every byte of a valid signature and key replaced, edge encodings, random lengths |
+
+The fuzz tests are seeded and print their seed. Reproduce a run with
+`SQISIGN_FUZZ_SEED=<seed>`, and scale it with `SQISIGN_FUZZ_ITERS` (default 100):
+
+```sh
+SQISIGN_FUZZ_SEED=42 SQISIGN_FUZZ_ITERS=2000 rebar3 eunit --module=sqisign_fuzz_tests
+```
+
+Benchmarks: `rebar3 compile && scripts/bench.escript [Iterations]`.
 
 ## Requirements
 
