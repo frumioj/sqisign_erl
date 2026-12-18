@@ -15,8 +15,9 @@ set -eu
 build_dir=$1
 nif=$2
 
-# SQIsign's libraries plus our per-level common libraries; test builds of the
-# library (deterministic RNG) are never linked into the NIF.
+# SQIsign's static libraries; its test builds (deterministic RNG) are never
+# linked into the NIF. (The per-level prng.c/mem.c are linked as objects, so
+# the linker itself rejects duplicates among them.)
 archives=$(find "$build_dir" -name 'libsqisign_*.a' ! -name '*test*' | sort)
 if [ -z "$archives" ]; then
     echo "check_symbols: no SQIsign archives found under $build_dir" >&2
@@ -26,7 +27,7 @@ fi
 # Each archive's defined global symbols, once per archive; then any symbol
 # that appears in more than one archive.
 dups=$(for a in $archives; do
-           nm -g "$a" 2>/dev/null | awk 'NF == 3 && $2 ~ /^[TDBSRC]$/ { print $3 }' | sort -u
+           "${NM:-nm}" -g "$a" 2>/dev/null | awk 'NF == 3 && $2 ~ /^[TDBSRC]$/ { print $3 }' | sort -u
        done | sort | uniq -d)
 
 if [ -n "$dups" ]; then
@@ -37,7 +38,7 @@ if [ -n "$dups" ]; then
 fi
 
 if [ -n "$nif" ]; then
-    missing=$(nm -u "$nif" | grep -E 'sqisign|prng|randombytes|ibz_|quat_|ec_|fp2?_' || true)
+    missing=$("${NM:-nm}" -u "$nif" | grep -E 'sqisign|prng|randombytes|ibz_|quat_|ec_|fp2?_' || true)
     if [ -n "$missing" ]; then
         echo "check_symbols: $nif has unresolved SQIsign symbols:" >&2
         printf '%s\n' "$missing" | head -10 >&2

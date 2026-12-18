@@ -20,6 +20,20 @@ string(TOUPPER "${SQISIGN_BUILD_TYPE}" SQISIGN_BUILD_TYPE_UPPER)
 
 # Static libraries only, linked into one loadable module.
 set(BUILD_SHARED_LIBS OFF)
+
+# SQIsign enables link-time optimization for its own libraries (except in
+# Debug builds). With GCC that produces "slim" LTO objects, containing only
+# compiler IR, which resolve only if the final link also runs with LTO. So
+# use LTO for our targets and the NIF link whenever the toolchain supports
+# it. (macOS's linker reads Clang's LTO bitcode either way, which is why a
+# mismatch only fails on Linux.)
+include(CheckIPOSupported)
+check_ipo_supported(RESULT SQISIGN_NIF_IPO_SUPPORTED OUTPUT SQISIGN_NIF_IPO_OUTPUT LANGUAGES C)
+if(SQISIGN_NIF_IPO_SUPPORTED)
+  set(CMAKE_INTERPROCEDURAL_OPTIMIZATION TRUE)
+else()
+  message(STATUS "LTO not supported by this toolchain: ${SQISIGN_NIF_IPO_OUTPUT}")
+endif()
 set(ENABLE_SIGN ON CACHE BOOL "" FORCE)
 
 # All three levels go into one binary. Without this, each level defines the
@@ -63,7 +77,15 @@ foreach(LEVEL ${SQISIGN_LEVELS})
   # mem.c once per level. The rest of the common code (randombytes, SHAKE, ...)
   # is level-independent and not namespaced, and still comes from
   # sqisign_common_sys. check_symbols.sh fails the build if anything is missing.
-  add_library(sqisign_nif_common_${LEVEL} STATIC
+  #
+  # These are object files linked directly into the NIF, not a static
+  # library: GNU ld scans static archives once, left to right, and only takes
+  # members that resolve symbols already seen as missing. The SQIsign
+  # libraries that call the PRNG come later on the link line, so an archive
+  # here would be skipped (macOS's ld does not care about order). Objects are
+  # always linked, and since all their symbols are level-prefixed, a
+  # duplicate would be a hard link error.
+  add_library(sqisign_nif_common_${LEVEL} OBJECT
     "${SQISIGN_SOURCE_DIR}/src/common/generic/prng.c"
     "${SQISIGN_SOURCE_DIR}/src/common/generic/mem.c")
   target_include_directories(sqisign_nif_common_${LEVEL} PRIVATE
@@ -71,9 +93,14 @@ foreach(LEVEL ${SQISIGN_LEVELS})
   target_compile_definitions(sqisign_nif_common_${LEVEL} PRIVATE
     SQISIGN_VARIANT=${LEVEL} SQISIGN_BUILD_TYPE_${SQISIGN_BUILD_TYPE_UPPER} ENABLE_SIGN)
   set_target_properties(sqisign_nif_common_${LEVEL} PROPERTIES C_STANDARD 11 POSITION_INDEPENDENT_CODE ON)
+  target_sources(sqisign_nif PRIVATE $<TARGET_OBJECTS:sqisign_nif_common_${LEVEL}>)
 
-  target_link_libraries(sqisign_nif PRIVATE sqisign_${LEVEL}_nistapi sqisign_nif_common_${LEVEL})
+  target_link_libraries(sqisign_nif PRIVATE sqisign_${LEVEL}_nistapi)
 endforeach()
+
+# The per-level prng.c objects call SHAKE in sqisign_common_sys. Linking it
+# last-listed here keeps it after everything that needs it.
+target_link_libraries(sqisign_nif PRIVATE sqisign_common_sys)
 
 set_target_properties(sqisign_nif PROPERTIES
   PREFIX ""

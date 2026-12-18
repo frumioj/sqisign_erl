@@ -4,8 +4,14 @@
 %% is not a valid signature, and never crash the VM. Besides pure noise,
 %% which the library mostly rejects at its first format check, these tests
 %% replace each byte of a valid signature and public key in turn, which gets
-%% deeper into verification. A changed signature that still verifies would
-%% mean signatures are malleable.
+%% deeper into verification.
+%%
+%% SQIsign is not strongly unforgeable (spec v3.0, section 8.4.2): anyone can
+%% turn a valid signature into a different valid signature on the same
+%% message. One visible case is that some high bits of the response matrix
+%% entries are not covered by verification's canonical-form check, so
+%% changing only those bits can leave a signature valid. The byte replacement
+%% sweep allows that, and nothing else; known_malleability_test_ pins it.
 %%
 %% Runs are seeded. To reproduce a failure, set SQISIGN_FUZZ_SEED to the seed
 %% printed in the failure. SQISIGN_FUZZ_ITERS scales the random-input loops.
@@ -42,9 +48,18 @@ fuzz_level(Level, Seed, Iters) ->
     end),
 
     %% 2. Every byte of the signature, replaced by a different random byte.
-    [?assertEqual({Ctx({sig_byte, P}), false},
-                  {Ctx({sig_byte, P}), sqisign:verify(Level, Msg, replace_byte(Sig, P), Pk)})
-     || P <- lists:seq(0, SigLen - 1)],
+    %% Must be rejected unless only malleable bits changed. Keys come from
+    %% the OS RNG, so the seed alone does not reproduce a failure; the
+    %% failure context includes the signature and key.
+    Free = malleable_bits(Level),
+    [begin
+         Mut = replace_byte(Sig, P),
+         Changed = binary:at(Sig, P) bxor binary:at(Mut, P),
+         OnlyFree = Changed band bnot maps:get(P, Free, 0) =:= 0,
+         Accepted = sqisign:verify(Level, Msg, Mut, Pk),
+         What = {sig_byte, P, {sig, binary:encode_hex(Mut)}, {pk, binary:encode_hex(Pk)}},
+         ?assertEqual({Ctx(What), false}, {Ctx(What), Accepted andalso not OnlyFree})
+     end || P <- lists:seq(0, SigLen - 1)],
 
     %% 3. Every byte of the public key, replaced by a different random byte.
     [?assertEqual({Ctx({pk_byte, P}), false},
@@ -71,6 +86,56 @@ fuzz_level(Level, Seed, Iters) ->
 
     %% The original signature still verifies after all of the above.
     ?assert(sqisign:verify(Level, Msg, Sig, Pk)).
+
+%% Spec-documented malleability: flipping these bits of a fresh signature
+%% always gives another valid signature. If this fails after updating the
+%% SQIsign sources, the signature layout in malleable_bits/1 is out of date.
+known_malleability_test_() ->
+    [{atom_to_list(Level), {timeout, ?TIMEOUT, fun() ->
+         {ok, Pk, Sk} = sqisign:keypair(Level),
+         Msg = <<"malleable">>,
+         {ok, Sig} = sqisign:sign(Level, Msg, Sk),
+         [begin
+              Mut = flip_bit(Sig, Bit),
+              ?assertNotEqual(Sig, Mut),
+              ?assertEqual({Level, Bit, true}, {Level, Bit, sqisign:verify(Level, Msg, Mut, Pk)})
+          end || Bit <- always_malleable_bits(Level)]
+     end}} || Level <- sqisign:levels()].
+
+%% Signature layout: an encoded Fp2 element, then the four entries of the
+%% 2x2 response matrix, each a little-endian integer of EntryBytes bytes of
+%% which verification constrains the low RespBits + 2 bits (it checks the
+%% matrix equals NormalizeMatrix(M, RespBits + 2)). The values are each
+%% level's FP2_ENCODED_BYTES, RESPONSE_BYTES and RESPONSE_BITS from
+%% src/precomp/ref/<level>/include/encoded_sizes.h.
+layout(p324_3) -> {82, 25, 196};
+layout(p500_27) -> {128, 38, 302};
+layout(p664_17) -> {168, 51, 400}.
+
+%% Bit offsets (into the signature) of bit B of matrix entry E.
+entry_bit(Level, E, B) ->
+    {Fp2Bytes, EntryBytes, RespBits} = layout(Level),
+    (Fp2Bytes + E * EntryBytes) * 8 + RespBits + B.
+
+%% Observed on every level and on all KAT signatures: bit RespBits + 1 of
+%% entries 1, 2 and 3 can always be flipped; bit RespBits of entries 0 and 2
+%% sometimes can.
+always_malleable_bits(Level) -> [entry_bit(Level, E, 1) || E <- [1, 2, 3]].
+sometimes_malleable_bits(Level) -> [entry_bit(Level, E, 0) || E <- [0, 2]].
+
+%% Byte position => mask of bits that may change without invalidating.
+%% Signature bytes store bit 0 as the least significant bit.
+malleable_bits(Level) ->
+    lists:foldl(fun(Bit, Acc) ->
+                    maps:update_with(Bit div 8, fun(M) -> M bor (1 bsl (Bit rem 8)) end,
+                                     1 bsl (Bit rem 8), Acc)
+                end, #{}, always_malleable_bits(Level) ++ sometimes_malleable_bits(Level)).
+
+%% Flips bit N, numbering bits within each byte from the least significant.
+flip_bit(Bin, N) ->
+    Pos = N div 8,
+    <<Pre:Pos/binary, B, Post/binary>> = Bin,
+    <<Pre/binary, (B bxor (1 bsl (N rem 8))), Post/binary>>.
 
 replace_byte(Bin, Pos) ->
     <<Pre:Pos/binary, Old, Post/binary>> = Bin,

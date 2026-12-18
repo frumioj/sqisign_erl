@@ -1,0 +1,99 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  linux:
+    name: Linux ${{ matrix.arch }} / OTP ${{ matrix.otp }} / ${{ matrix.backend }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-24.04, arch: x86-64, otp: "27", backend: ref }
+          - { runner: ubuntu-24.04, arch: x86-64, otp: "28", backend: ref }
+          # broadwell needs BMI2 and ADX; GitHub's x86-64 runners have them.
+          - { runner: ubuntu-24.04, arch: x86-64, otp: "28", backend: broadwell }
+          - { runner: ubuntu-24.04-arm, arch: arm64, otp: "28", backend: arm64 }
+    env:
+      SQISIGN_BACKEND: ${{ matrix.backend }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - uses: erlef/setup-beam@v1
+        with:
+          otp-version: ${{ matrix.otp }}
+          rebar3-version: "3.24"
+      - run: cmake --version
+      - name: Check the backend's CPU requirements
+        if: matrix.backend == 'broadwell'
+        run: grep -qw bmi2 /proc/cpuinfo && grep -qw adx /proc/cpuinfo
+      - run: rebar3 compile
+      - name: Check the loaded backend
+        run: erl -noshell -pa _build/default/lib/sqisign/ebin -eval 'B = sqisign:backend(), io:format("~p~n", [B]), B = list_to_atom(os:getenv("SQISIGN_BACKEND")), halt().'
+      - run: rebar3 eunit
+      - run: rebar3 dialyzer
+      - run: scripts/bench.escript 5
+
+  macos:
+    name: macOS arm64 / OTP (Homebrew) / arm64
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - run: brew install erlang rebar3 cmake
+      - run: rebar3 compile
+      - run: rebar3 eunit
+      - run: scripts/bench.escript 5
+
+  asan:
+    name: AddressSanitizer (Linux x86-64, ref)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - uses: erlef/setup-beam@v1
+        with:
+          otp-version: "28"
+          rebar3-version: "3.24"
+      # Fetch plugins and compile once without ASan in the VM.
+      - run: rebar3 compile
+      - name: Run the tests with an ASan NIF and ASan preloaded into the VM
+        # SANITIZE reaches the compile hook, so rebar3 eunit builds the ASan
+        # NIF (the Makefile keeps LD_PRELOAD away from CMake and the compiler).
+        # ASan's padded stack frames overflow the default 320 KiB dirty
+        # scheduler stack in p664_17 signing, so give those threads 8 MiB.
+        env:
+          SANITIZE: address
+          ASAN_OPTIONS: detect_leaks=0:abort_on_error=1
+          ERL_FLAGS: +sssdcpu 1024
+        run: |
+          LD_PRELOAD="$(gcc -print-file-name=libasan.so)"
+          export LD_PRELOAD
+          rebar3 eunit
+          nm -D priv/sqisign_nif.so | grep -q __asan_report   # really the ASan build
+
+  package:
+    name: Hex package builds and compiles
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - uses: erlef/setup-beam@v1
+        with:
+          otp-version: "28"
+          rebar3-version: "3.24"
+      - run: rebar3 hex build
+      - name: Build and smoke-test the package contents in a fresh directory
+        run: |
+          mkdir -p /tmp/pkg && tar -xf _build/default/lib/sqisign/hex/sqisign-*[0-9].tar -C /tmp/pkg
+          mkdir -p /tmp/pkg/src && tar -xzf /tmp/pkg/contents.tar.gz -C /tmp/pkg/src
+          cd /tmp/pkg/src && rebar3 compile
+          erl -noshell -pa _build/default/lib/sqisign/ebin -eval '{ok, P, S} = sqisign:keypair(p324_3), {ok, G} = sqisign:sign(p324_3, <<"m">>, S), true = sqisign:verify(p324_3, <<"m">>, G, P), io:format("ok~n"), halt().'
+      - run: rebar3 ex_doc
