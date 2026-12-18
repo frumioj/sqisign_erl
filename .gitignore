@@ -5,3 +5,6 @@ erl_crash.dump
 *.beam
 rebar3.crashdump
 doc/
+
+# The differential oracle builds into _build/; never commit a stray one.
+test/sqisign_rs_oracle/target/

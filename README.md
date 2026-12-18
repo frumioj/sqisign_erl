@@ -165,7 +165,8 @@ dirty CPU schedulers.
 
 ## Tests
 
-`rebar3 eunit` runs the whole suite (about 20 seconds):
+`rebar3 eunit` runs the whole suite (about 20 seconds, or about a minute
+with the differential tests):
 
 | Module | Covers |
 |---|---|
@@ -173,6 +174,7 @@ dirty CPU schedulers.
 | `sqisign_sign_tests` | round trips at every level, tampering, wrong sizes, iodata, cross-level, `badarg` |
 | `sqisign_kat_tests` | all 300 NIST KAT vectors verify; KAT secret keys sign verifiably; altered vectors are rejected |
 | `sqisign_concurrency_tests` | many processes across levels and on one shared key; no `long_schedule` events on normal schedulers |
+| `sqisign_differential_tests` | against [sqisign-rs](https://github.com/anchorageoss/sqisign-rs), an independent pure-Rust implementation: keys and signatures interoperate both ways, and both verifiers agree on valid and mutated signatures, keys and messages |
 | `sqisign_fuzz_tests` | random and malformed signatures and keys, every byte of a valid signature and key replaced, edge encodings, random lengths; the known malleable signature bits (see below) |
 
 The KAT tests read the vectors from `vendor/the-sqisign/KAT`, so they need a
@@ -193,6 +195,20 @@ mutations with `SQISIGN_FUZZ_SEED=<seed>`, and scale it with `SQISIGN_FUZZ_ITERS
 SQISIGN_FUZZ_SEED=42 SQISIGN_FUZZ_ITERS=2000 rebar3 eunit --module=sqisign_fuzz_tests
 ```
 
+### Differential tests
+
+`sqisign_differential_tests` drives sqisign-rs through a small Rust helper
+(`test/sqisign_rs_oracle`, pinned to a sqisign-rs commit). The tests build
+it with cargo on first use, into `_build/sqisign_rs_oracle`; the first
+build fetches crates and takes about a minute. They are skipped if `cargo`
+is not on the `PATH`, or with `SQISIGN_DIFFERENTIAL=skip`;
+`SQISIGN_DIFFERENTIAL=require` makes a missing or failing oracle a test
+failure, as in CI. They use the fuzz tests' `SQISIGN_FUZZ_SEED` and
+`SQISIGN_FUZZ_ITERS`.
+
+Verdicts are compared, not assumed, so the two implementations must also
+agree on the malleable signature bits.
+
 ### AddressSanitizer (Linux)
 
 ```sh
@@ -206,9 +222,10 @@ suite passes under ASan.
 
 ### CI
 
-`.github/workflows/ci.yml` runs the suite on Linux x86-64 (OTP 27 and 28,
-`ref` and `broadwell`), Linux arm64 and macOS arm64, plus an ASan run, and
-builds the Hex package and compiles it from a clean directory.
+`.github/workflows/ci.yml` runs the suite, differential tests included, on
+Linux x86-64 (OTP 27 and 28, `ref` and `broadwell`), Linux arm64 and macOS
+arm64. It also runs the suite under ASan (without the differential tests),
+and builds the Hex package and compiles it from a clean directory.
 
 ## How the build links three parameter sets into one NIF
 

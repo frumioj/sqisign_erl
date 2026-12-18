@@ -16,6 +16,8 @@ First release.
 - Documents that SQIsign signatures are malleable (not strongly
   unforgeable, per the specification), so signature bytes must not be used
   as unique identifiers.
+- Differential tests against sqisign-rs, an independent pure-Rust
+  implementation (test only; needs cargo, skipped without it).
 - Bundles SQIsign from https://github.com/frumioj/the-sqisign at commit
   4392da5 (upstream `main`).
 - Requires OTP 27 or later, CMake 3.13 or later and a C11 compiler.

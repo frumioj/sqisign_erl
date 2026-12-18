@@ -19,6 +19,8 @@ jobs:
           - { runner: ubuntu-24.04-arm, arch: arm64, otp: "28", backend: arm64 }
     env:
       SQISIGN_BACKEND: ${{ matrix.backend }}
+      # Fail, rather than skip, if the Rust differential oracle can't be built.
+      SQISIGN_DIFFERENTIAL: require
     steps:
       - uses: actions/checkout@v4
         with:
@@ -27,6 +29,7 @@ jobs:
         with:
           otp-version: ${{ matrix.otp }}
           rebar3-version: "3.24"
+      - uses: dtolnay/rust-toolchain@stable
       - run: cmake --version
       - name: Check the backend's CPU requirements
         if: matrix.backend == 'broadwell'
@@ -41,11 +44,14 @@ jobs:
   macos:
     name: macOS arm64 / OTP (Homebrew) / arm64
     runs-on: macos-15
+    env:
+      SQISIGN_DIFFERENTIAL: require
     steps:
       - uses: actions/checkout@v4
         with:
           submodules: true
       - run: brew install erlang rebar3 cmake
+      - uses: dtolnay/rust-toolchain@stable
       - run: rebar3 compile
       - run: rebar3 eunit
       - run: scripts/bench.escript 5
@@ -72,6 +78,8 @@ jobs:
           SANITIZE: address
           ASAN_OPTIONS: detect_leaks=0:abort_on_error=1
           ERL_FLAGS: +sssdcpu 1024
+          # The differential tests are covered by the other jobs.
+          SQISIGN_DIFFERENTIAL: skip
         run: |
           LD_PRELOAD="$(gcc -print-file-name=libasan.so)"
           export LD_PRELOAD
