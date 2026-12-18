@@ -4,15 +4,42 @@ Erlang binding for [SQIsign](https://sqisign.org), a post-quantum signature
 scheme with very small keys and signatures. It is a NIF over the SQIsign C
 library, which is vendored as a git submodule in `vendor/the-sqisign`.
 
-**Status: phase 1 of 4.** The NIF builds and loads with all three parameter
-sets, and exposes `sizes/1` and `backend/0`. Key generation, signing and
-verification come in phase 2.
+**Status: phase 2 of 4.** Key generation, signing and verification work for
+all three parameter sets. A fuller test suite (KAT vectors, concurrency,
+fuzzing) comes in phase 3.
+
+```erlang
+{ok, Pk, Sk} = sqisign:keypair(p324_3),
+{ok, Sig} = sqisign:sign(p324_3, <<"message">>, Sk),
+true = sqisign:verify(p324_3, <<"message">>, Sig, Pk).
+```
+
+- Signatures are detached. Messages can be any iodata.
+- `keypair/1`, `sign/3` and `verify/4` run on dirty CPU schedulers, so they
+  never block normal schedulers.
+- Invalid arguments (unknown level, non-iodata message, wrong-size secret key)
+  raise `badarg`. `verify/4` returns `false` for a signature or public key of
+  the wrong size, since those usually come from untrusted input.
+- Secret keys are plain binaries. The VM may copy them and does not wipe them.
 
 | Level | NIST category | Public key | Secret key | Signature |
 |---|---|---|---|---|
 | `p324_3` | 1 | 83 B | 270 B | 200 B |
 | `p500_27` | 3 | 129 B | 417 B | 306 B |
 | `p664_17` | 5 | 169 B | 549 B | 406 B |
+
+### Performance
+
+Median of 20 calls from Erlang, Apple M4, `arm64` backend:
+
+| Level | keypair | sign | verify |
+|---|---|---|---|
+| `p324_3` | 5 ms | 15 ms | 1.7 ms |
+| `p500_27` | 16 ms | 55 ms | 4.5 ms |
+| `p664_17` | 30 ms | 100 ms | 10 ms |
+
+Peak C stack use is about 190 KiB (p664_17 signing), within the default
+dirty CPU scheduler stack of 320 KiB. Don't lower `+sssdcpu` below that.
 
 ## Requirements
 
