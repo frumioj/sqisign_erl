@@ -28,6 +28,7 @@
 
 #include <erl_nif.h>
 
+#include "hedge.h"
 #include "secure.h"
 #include "variant.h"
 
@@ -51,6 +52,7 @@ static ERL_NIF_TERM atom_true;
 static ERL_NIF_TERM atom_false;
 static ERL_NIF_TERM atom_keygen_failed;
 static ERL_NIF_TERM atom_sign_failed;
+static ERL_NIF_TERM atom_verify_failed;
 static ERL_NIF_TERM atom_destroyed;
 static ERL_NIF_TERM atom_level;
 static ERL_NIF_TERM atom_memory_locked;
@@ -270,7 +272,9 @@ struct sign_job
     const unsigned char *msg;
     size_t msg_len;
     unsigned char *sig;
+    const unsigned char *rnd; /* HEDGE_RANDOMNESS_BYTES, or NULL for fresh */
     int destroyed;
+    int verify_failed;
     int rc;
 };
 
@@ -281,31 +285,57 @@ sign_job_run(void *p)
     const sqisign_nif_variant_t *v = j->key->v;
     /* A copy on this stack, so the key's lock is held only for the copy and
        destroy_secret_key/1 never waits for a signature. The stack, copy
-       included, is wiped when this returns. */
+       included, is wiped when this returns. The encoding starts with the
+       public key. */
     unsigned char sk[MAX_SECRET_KEY_BYTES];
+    unsigned char rnd[HEDGE_RANDOMNESS_BYTES];
+    j->rc = -1;
     if (secret_key_copy(j->key, sk, 0, v->secret_key_bytes) != 0) {
         j->destroyed = 1;
         return;
     }
+    if (j->rnd != NULL)
+        memcpy(rnd, j->rnd, sizeof(rnd));
+    else if (hedge_fresh_randomness(rnd) != 0)
+        return;
+
+    /* The library's single draw of randomness gets the hedged seed (hedge.h).
+       Signing counts only if it took exactly that draw. */
+    hedge_arm(sk, v->secret_key_bytes, sk, v->public_key_bytes, j->msg, j->msg_len, rnd);
     unsigned long long siglen = 0;
-    j->rc = v->sign(j->sig, &siglen, j->msg, j->msg_len, sk);
-    if (j->rc == 0 && siglen != v->signature_bytes)
-        j->rc = -1;
+    int rc = v->sign(j->sig, &siglen, j->msg, j->msg_len, sk);
+    if (!hedge_disarm())
+        rc = -1;
+    if (rc == 0 && siglen != v->signature_bytes)
+        rc = -1;
+
+    /* Verify before release: a fault that changed the challenge or the
+       response must not produce a signature. */
+    if (rc == 0 && v->verify(j->sig, siglen, j->msg, j->msg_len, sk) != 0) {
+        j->verify_failed = 1;
+        rc = -1;
+    }
+    if (rc != 0)
+        secure_wipe(j->sig, v->signature_bytes);
+    j->rc = rc;
 }
 
-/* sign(Level, Message :: iodata(), SecretKey) ->
- *     {ok, Signature} | {error, sign_failed | destroyed}
- * Dirty CPU. Raises badarg for an unknown level, a non-iodata message, a
- * SecretKey that is not a secret key handle, or one of another level. */
+/* sign_nif(Level, Message :: iodata(), SecretKey, Randomness :: binary()) ->
+ *     {ok, Signature} | {error, sign_failed | verify_failed | destroyed}
+ * Dirty CPU. Randomness is <<>> for fresh randomness from the system, or
+ * HEDGE_RANDOMNESS_BYTES chosen by the caller. Raises badarg for an unknown
+ * level, a non-iodata message, a SecretKey that is not a secret key handle,
+ * one of another level, or randomness of another size. */
 static ERL_NIF_TERM
 sign_nif(ErlNifEnv *env, int argc, const ERL_NIF_TERM argv[])
 {
     (void)argc;
     const sqisign_nif_variant_t *v = lookup_level(argv[0]);
-    ErlNifBinary msg;
+    ErlNifBinary msg, rnd;
     secret_key_res_t *k;
     if (v == NULL || !enif_inspect_iolist_as_binary(env, argv[1], &msg) ||
-        !enif_get_resource(env, argv[2], secret_key_type, (void **)&k) || k->v != v)
+        !enif_get_resource(env, argv[2], secret_key_type, (void **)&k) || k->v != v ||
+        !enif_inspect_binary(env, argv[3], &rnd) || (rnd.size != 0 && rnd.size != HEDGE_RANDOMNESS_BYTES))
         return enif_make_badarg(env);
 
     ERL_NIF_TERM sig_term;
@@ -313,13 +343,15 @@ sign_nif(ErlNifEnv *env, int argc, const ERL_NIF_TERM argv[])
     if (sig == NULL)
         return enomem(env);
 
-    /* The resource and the message stay alive: argv holds them until we
-       return, and we return only after the thread is joined. */
-    struct sign_job j = { k, msg.data, msg.size, sig, 0, -1 };
+    /* The resource, the message and the randomness stay alive: argv holds
+       them until we return, and we return only after the thread is joined. */
+    struct sign_job j = { k, msg.data, msg.size, sig, rnd.size ? rnd.data : NULL, 0, 0, -1 };
     if (secure_run_on_private_stack(sign_job_run, &j) != 0)
         return error_tuple(env, atom_sign_failed);
     if (j.destroyed)
         return error_tuple(env, atom_destroyed);
+    if (j.verify_failed)
+        return error_tuple(env, atom_verify_failed);
     if (j.rc != 0)
         return error_tuple(env, atom_sign_failed);
     return enif_make_tuple2(env, atom_ok, sig_term);
@@ -639,6 +671,7 @@ load(ErlNifEnv *env, void **priv_data, ERL_NIF_TERM load_info)
     atom_false = enif_make_atom(env, "false");
     atom_keygen_failed = enif_make_atom(env, "keygen_failed");
     atom_sign_failed = enif_make_atom(env, "sign_failed");
+    atom_verify_failed = enif_make_atom(env, "verify_failed");
     atom_destroyed = enif_make_atom(env, "destroyed");
     atom_level = enif_make_atom(env, "level");
     atom_memory_locked = enif_make_atom(env, "memory_locked");
@@ -662,7 +695,7 @@ static ErlNifFunc nif_funcs[] = {
     { "backend", 0, backend_nif, 0 },
     { "info", 0, info_nif, 0 },
     { "keypair", 1, keypair_nif, ERL_NIF_DIRTY_JOB_CPU_BOUND },
-    { "sign", 3, sign_nif, ERL_NIF_DIRTY_JOB_CPU_BOUND },
+    { "sign_nif", 4, sign_nif, ERL_NIF_DIRTY_JOB_CPU_BOUND },
     { "verify", 4, verify_nif, ERL_NIF_DIRTY_JOB_CPU_BOUND },
     { "import_secret_key", 2, import_secret_key_nif, 0 },
     { "export_secret_key", 1, export_secret_key_nif, 0 },

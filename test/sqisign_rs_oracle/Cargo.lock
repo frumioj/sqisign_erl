@@ -170,6 +170,7 @@ name = "sqisign_rs_oracle"
 version = "0.0.0"
 dependencies = [
  "rand_core",
+ "sha3",
  "sqisign-rs",
 ]
 

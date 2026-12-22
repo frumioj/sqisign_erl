@@ -30,8 +30,9 @@ Keys and signatures are only valid with the level that produced them.
   block normal schedulers. They take from about 2 ms (level 1 verify) to
   about 100 ms (level 5 sign). Keygen and signing time varies by up to ~2x
   between calls.
-- Signing is randomized: signing the same message twice gives two different,
-  equally valid signatures.
+- Signing is randomized and hedged: signing the same message twice gives
+  two different, equally valid signatures, and each signature is checked
+  before it is returned. See [Hedged signing](#module-hedged-signing).
 - Invalid arguments raise `badarg`. `verify/4` instead returns `false` for a
   signature or public key of the wrong size, since those usually come from
   untrusted input.
@@ -48,6 +49,37 @@ So a signature proves that the key holder signed the message, but its bytes
 do not identify the signing event. Do not use signature bytes as a unique
 ID, a deduplication or replay-protection key, or a transaction hash; use the
 public key and message (or a nonce inside the message) instead.
+
+## Hedged signing
+
+Every random choice in a SQIsign signature comes from one 48-byte seed.
+If two signatures ever shared that seed's commitment but had different
+challenges, anyone holding both could compute the secret key, classically
+and in polynomial time in about half of the cases (arXiv 2612.05516,
+Theorem F). With seeds drawn straight from the system generator, a
+generator that repeats (a restored VM snapshot, a cloned process, an
+entropy failure) would cause exactly that.
+
+So the seed is derived instead:
+
+```
+SHAKE256("SQIsign-hedged-v1" || u16be(len SK) || SK || u16be(len PK) || PK
+         || u64be(len Msg) || Msg || Rnd)       first 48 bytes
+```
+
+with `SK` the encoded secret key, `PK` its public key and `Rnd` 32 bytes of
+fresh system randomness. A repeated seed then needs a repeated message,
+which gives the same challenge and the identical signature. The secret key
+makes the seed unpredictable however bad `Rnd` is, and fresh `Rnd` means a
+fault attack that replays a signing also needs the generator to repeat.
+The signature is verified before it is returned, so a fault within one
+signing gives `{error, verify_failed}`, not a signature.
+
+The signatures are ordinary SQIsign signatures: verifiers see no
+difference. sqisign-rs uses the same derivation
+(`SigningKey::sign_hedged_with_randomness`), and the differential tests
+check that the two produce identical signatures for the same `Rnd`.
+`sign/4` takes `Rnd` from the caller, for deterministic signing in tests.
 
 ## Secret keys
 
@@ -80,7 +112,7 @@ unlocked; `secret_key_info/1` and `info/0` report this.
 """.
 
 -export([levels/0, sizes/1, backend/0, info/0]).
--export([keypair/1, sign/3, verify/4]).
+-export([keypair/1, sign/3, sign/4, verify/4]).
 -export([import_secret_key/2, export_secret_key/1, public_key/1, secret_key_info/1,
          destroy_secret_key/1, save_secret_key/2, load_secret_key/2]).
 
@@ -177,22 +209,58 @@ keypair(_Level) ->
 -doc """
 Sign a message, returning a detached signature.
 
+The signature is hedged and checked before it is returned; see
+[Hedged signing](#module-hedged-signing). Same as `sign/4` with no options.
+
 `Level` must be the secret key's level: it states the level the caller
 expects, so a key of another level is an error rather than a signature at an
 unexpected level.
 
-Returns `{error, destroyed}` if the key was destroyed (a signature already
-in progress when the key is destroyed completes), and `{error, sign_failed}`
-only if the library fails internally, which in practice means the operating
-system's random number generator failed.
+Returns:
+
+- `{error, destroyed}` if the key was destroyed (a signature already in
+  progress when the key is destroyed completes);
+- `{error, verify_failed}` if the signature made did not verify, which
+  points to a fault (hardware, or an attack) while signing;
+- `{error, sign_failed}` if the library fails internally, which in practice
+  means the operating system's random number generator failed.
 
 Raises `badarg` for an unknown level, a message that is not iodata, a
 `SecretKey` that is not a secret key handle, or a key of another level.
 """.
 -spec sign(level(), Message :: iodata(), secret_key()) ->
-          {ok, signature()} | {error, sign_failed | destroyed}.
-sign(_Level, _Message, _SecretKey) ->
-    ?NOT_LOADED.
+          {ok, signature()} | {error, sign_failed | verify_failed | destroyed}.
+sign(Level, Message, SecretKey) ->
+    sign_nif(Level, Message, SecretKey, <<>>).
+
+-doc """
+Sign a message, with options.
+
+- `randomness`: the 32 bytes `Rnd` of the hedged seed (see
+  [Hedged signing](#module-hedged-signing)) instead of fresh system
+  randomness. The signature is then a function of the key, the message and
+  `Rnd`. Any value is safe, a fixed one included, since the seed also
+  depends on the secret key; with a fixed value signing is deterministic,
+  which is meant for tests and known answers. Fresh randomness is the
+  default because it also resists fault attacks.
+
+Returns as `sign/3`. Raises `badarg` as `sign/3` does, and for unknown
+options or `randomness` that is not a 32-byte binary.
+""".
+-spec sign(level(), Message :: iodata(), secret_key(), #{randomness => <<_:256>>}) ->
+          {ok, signature()} | {error, sign_failed | verify_failed | destroyed}.
+sign(Level, Message, SecretKey, Opts) when is_map(Opts) ->
+    case maps:keys(Opts) -- [randomness] of
+        [] -> ok;
+        _ -> error(badarg)
+    end,
+    case Opts of
+        #{randomness := <<Rnd:32/binary>>} -> sign_nif(Level, Message, SecretKey, Rnd);
+        #{randomness := _} -> error(badarg);
+        #{} -> sign_nif(Level, Message, SecretKey, <<>>)
+    end;
+sign(_Level, _Message, _SecretKey, _Opts) ->
+    error(badarg).
 
 -doc """
 Check a detached signature.
@@ -313,6 +381,9 @@ name.
           {ok, secret_key()} | {error, invalid_key_size | not_regular_file | file:posix()}.
 load_secret_key(Level, Path) ->
     load_secret_key_nif(Level, path(Path)).
+
+sign_nif(_Level, _Message, _SecretKey, _Randomness) ->
+    ?NOT_LOADED.
 
 save_secret_key_nif(_SecretKey, _Path) ->
     ?NOT_LOADED.

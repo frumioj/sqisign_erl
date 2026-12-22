@@ -10,6 +10,9 @@
 %%   - altered KAT messages and signatures are rejected.
 -module(sqisign_kat_tests).
 
+%% read_kat/1 is also used by sqisign_hedged_tests.
+-export([read_kat/1]).
+
 -include_lib("eunit/include/eunit.hrl").
 
 -define(TIMEOUT, 120).
