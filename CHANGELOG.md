@@ -26,6 +26,17 @@ First release.
 - Documents that SQIsign signatures are malleable (not strongly
   unforgeable, per the specification), so signature bytes must not be used
   as unique identifiers.
+- Hedged signing: `sign/3` derives the seed SQIsign signs with from the
+  secret key, the public key, the message and 32 bytes of fresh randomness
+  (SHAKE256, domain `SQIsign-hedged-v1`), and verifies each signature
+  before returning it (`{error, verify_failed}` otherwise). A repeating or
+  failed random number generator can then no longer produce two signatures
+  with one commitment and different challenges, from which the secret key
+  follows (arXiv 2612.05516, Theorem F). `sign/4` takes the randomness
+  from the caller (`#{randomness => <<_:256>>}`). The NIF supplies the
+  library's one draw of randomness through `c_src/hedge.c`, by building
+  `prng.c` with `randombytes` renamed; the vendored sources are unchanged.
+  Signatures are unchanged for verifiers.
 - Differential tests against sqisign-rs, an independent pure-Rust
   implementation (test only; needs cargo, skipped without it).
 - Bundles SQIsign from https://github.com/frumioj/the-sqisign at commit

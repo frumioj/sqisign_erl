@@ -35,13 +35,20 @@ Behaviour:
 - Signatures are detached. Messages can be any iodata.
 - `keypair/1`, `sign/3` and `verify/4` run on dirty CPU schedulers and never
   block normal schedulers.
-- Signing is randomized: the same message signed twice gives two different,
-  equally valid signatures.
+- Signing is randomized and hedged: the same message signed twice gives two
+  different, equally valid signatures. The seed SQIsign signs with is
+  derived from the secret key, the message and fresh randomness, so a
+  repeating random number generator cannot leak the key, and each signature
+  is verified before it is returned. `sign/4` takes the randomness from the
+  caller, for deterministic signing in tests. See "Hedged signing" in the
+  module documentation.
 - Invalid arguments (unknown level, non-iodata message, anything but a
   secret key handle of the given level) raise `badarg`. `verify/4` returns `false` for a signature or public key of
   the wrong size, since those usually come from untrusted input.
 - `{error, keygen_failed | sign_failed}` only happens if the library fails,
   which in practice means the OS random number generator failed.
+  `{error, verify_failed}` means a signature failed its own check, which
+  points to a fault while signing.
 - Signatures are not unique; see below.
 - Secret keys are handles to locked, wiped C memory, not binaries; see below.
 
@@ -263,9 +270,10 @@ with the differential tests):
 | `sqisign_tests` | sizes, levels, backend |
 | `sqisign_sign_tests` | round trips at every level, tampering, wrong sizes, iodata, cross-level, `badarg` |
 | `sqisign_key_tests` | secret key handles: reveal nothing, shared between processes, destroyed (also during signing), garbage collected, import/export; key files: mode, no overwrite, symbolic links, FIFOs, sizes, file names |
+| `sqisign_hedged_tests` | `sign/4`: deterministic in key, message and randomness; equal randomness still separates messages; fresh randomness differs; option errors; known answers on the NIST KAT keys |
 | `sqisign_kat_tests` | all 300 NIST KAT vectors verify; imported KAT secret keys sign verifiably; altered vectors are rejected |
 | `sqisign_concurrency_tests` | many processes across levels and on one shared key; no `long_schedule` events on normal schedulers |
-| `sqisign_differential_tests` | against [sqisign-rs](https://github.com/anchorageoss/sqisign-rs), an independent pure-Rust implementation: keys and signatures interoperate both ways, and both verifiers agree on valid and mutated signatures, keys and messages |
+| `sqisign_differential_tests` | against [sqisign-rs](https://github.com/anchorageoss/sqisign-rs), an independent pure-Rust implementation: keys and signatures interoperate both ways, hedged signatures are byte-identical for the same randomness (the oracle derives the seed independently), and both verifiers agree on valid and mutated signatures, keys and messages |
 | `sqisign_fuzz_tests` | random and malformed signatures and keys, every byte of a valid signature and key replaced, edge encodings, random lengths; the known malleable signature bits (see below) |
 
 The KAT tests read the vectors from `vendor/the-sqisign/KAT`, so they need a

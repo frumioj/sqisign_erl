@@ -6,6 +6,11 @@
 %% - Keys and signatures made by either implementation are accepted by the
 %%   other, and each signs with the other's secret keys.
 %% - Both decode a secret key to the same public key.
+%% - Hedged signing (sign/4 with given randomness) gives byte-identical
+%%   signatures in both implementations, for the C library's keys and the
+%%   oracle's. The oracle derives the hedged seed itself (see its
+%%   sign_hedged), so this checks the C derivation against an independent
+%%   one.
 %% - Both verifiers give the same verdict on the same inputs: valid
 %%   signatures, every byte of a signature and public key replaced, random
 %%   bit flips, noise, random lengths and changed messages. Neither verdict
@@ -69,6 +74,17 @@ level(O, Level, Seed, Iters) ->
                   {M, S, P}
               end || {Name, P, S} <- Cases]
          end || M <- Msgs]),
+
+    %% 1b. Hedged signing: the same signature from both, for each key,
+    %% message and randomness.
+    Rnds = [<<0:256>>, list_to_binary(lists:seq(0, 31)), rand:bytes(32)],
+    [begin
+         {ok, CHedged} = sqisign:sign(Level, M, Sk, #{randomness => Rnd}),
+         ?assertEqual({hedged, KeyName, M, Rnd, {ok, CHedged}},
+                      {hedged, KeyName, M, Rnd, rs_sign_hedged(O, Level, SkBytes, M, Rnd)}),
+         ?assert(c_verify(Level, M, CHedged, Pk))
+     end || {KeyName, Sk, SkBytes, Pk} <- [{rs_key, RSk, RSkBytes, RPk}, {c_key, CSk, CSkBytes, CPk}],
+            M <- Msgs, Rnd <- Rnds],
 
     %% 2. Same verdicts on mutated inputs, starting from a C and a Rust
     %% signature (Sigs holds four per message; these have non-empty messages).
@@ -134,6 +150,12 @@ rs_keypair(O, Level) ->
 
 rs_sign(O, Level, Sk, M) ->
     case call(O, ["sign", rs_level(Level), Sk, M]) of
+        [<<"ok">>, Sig] -> {ok, unhex(Sig)};
+        [<<"error">> | Why] -> {error, Why}
+    end.
+
+rs_sign_hedged(O, Level, Sk, M, Rnd) ->
+    case call(O, ["sign_hedged", rs_level(Level), Sk, M, Rnd]) of
         [<<"ok">>, Sig] -> {ok, unhex(Sig)};
         [<<"error">> | Why] -> {error, Why}
     end.

@@ -13,6 +13,8 @@ publish = false
 # Pinned to a commit: the crates.io release (0.7.0) predates this one.
 sqisign-rs = { git = "https://github.com/anchorageoss/sqisign-rs", rev = "0e9415712a58f61bf5cf26969e68cc5439f2f8bb" }
 rand_core = { version = "0.6", features = ["getrandom"] }
+# The hedged seed, derived here independently of both libraries.
+sha3 = "0.10"
 
 [profile.release]
 lto = "fat"
