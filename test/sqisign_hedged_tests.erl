@@ -8,14 +8,14 @@
 
 -include_lib("eunit/include/eunit.hrl").
 
-%% Signing at p664_17 takes ~100 ms.
--define(TIMEOUT, 120).
+%% Per level: signing at p664_17 takes ~100 ms, but many times that in the
+%% ASan CI job, and level/1 signs about ten times.
+-define(TIMEOUT, 300).
 
 rnd(B) -> list_to_binary([(B + I) band 255 || I <- lists:seq(0, 31)]).
 
 hedged_test_() ->
-    {timeout, ?TIMEOUT,
-     [{atom_to_list(L), fun() -> level(L) end} || L <- sqisign:levels()]}.
+    [{atom_to_list(L), {timeout, ?TIMEOUT, fun() -> level(L) end}} || L <- sqisign:levels()].
 
 level(Level) ->
     {ok, Pk, Sk} = sqisign:keypair(Level),
@@ -73,8 +73,8 @@ badarg_test_() ->
 %% Known answers: the first NIST KAT key and message of each level,
 %% randomness 00 01 .. 1f; the SHA3-256 of the hedged signature.
 known_answer_test_() ->
-    {timeout, ?TIMEOUT,
-     [{atom_to_list(L), fun() -> known_answer(L, Hex) end} || {L, Hex} <- known_answers()]}.
+    [{atom_to_list(L), {timeout, ?TIMEOUT, fun() -> known_answer(L, Hex) end}}
+     || {L, Hex} <- known_answers()].
 
 known_answer(Level, Hex) ->
     [#{msg := Msg, pk := Pk, sk := SkBytes} | _] = sqisign_kat_tests:read_kat(Level),
