@@ -53,7 +53,12 @@ add_library(sqisign_nif_main OBJECT sqisign_nif.c secure.c hedge.c)
 target_include_directories(sqisign_nif_main PRIVATE "${ERTS_INCLUDE_DIR}"
   "${SQISIGN_SOURCE_DIR}/src/common/generic/include")
 target_compile_definitions(sqisign_nif_main PRIVATE SQISIGN_NIF_BACKEND="${SQISIGN_BUILD_TYPE}")
-set_target_properties(sqisign_nif_main PROPERTIES C_STANDARD 11 C_VISIBILITY_PRESET hidden)
+# Everything here ends up in a shared module, so it must be position
+# independent. CMake does not add -fPIC to OBJECT libraries by itself, and
+# without it x86-64 GCC uses the executable-only TLS model for hedge.c's
+# thread-local state (R_X86_64_TPOFF32), which the module link rejects.
+set_target_properties(sqisign_nif_main PROPERTIES C_STANDARD 11 C_VISIBILITY_PRESET hidden
+  POSITION_INDEPENDENT_CODE ON)
 target_compile_options(sqisign_nif_main PRIVATE -Wall -Wextra -Werror)
 
 add_library(sqisign_nif MODULE $<TARGET_OBJECTS:sqisign_nif_main>)
@@ -63,6 +68,7 @@ add_library(sqisign_nif MODULE $<TARGET_OBJECTS:sqisign_nif_main>)
 # one level in the same translation unit.
 foreach(LEVEL ${SQISIGN_LEVELS})
   add_library(sqisign_nif_${LEVEL} OBJECT variant.c)
+  set_target_properties(sqisign_nif_${LEVEL} PROPERTIES POSITION_INDEPENDENT_CODE ON)
   target_link_libraries(sqisign_nif_${LEVEL} PRIVATE sqisign_${LEVEL}_nistapi)
   # The SQIsign build sets these per directory, so they do not reach this
   # directory's targets; api.h needs them to resolve namespaced symbol names.
